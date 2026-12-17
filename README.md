@@ -29,3 +29,10 @@ Aggiungere un'app: una riga in `apps.js`.
 - Primo accesso: nome + email → approvazione in Impostazioni → PIN via email (web app Apps Script dell'account Effestudio, codice non nel repo perché contiene il segreto).
 - Notifiche: edge function `pulizie-avviso` via pg_cron (UTC): 17:00 domani sei l'incaricato · 15:00 lun-ven promemoria incaricato · 19:30 lun-ven promemoria controllo serale.
 - Schema: `pulizie/supabase/schema.sql` + `pulizie/supabase/v2.sql` + `pulizie/supabase/v3.sql`.
+
+## Consulenze (`consulenze/`)
+- App per prenotare le consulenze: Orari liberi (tutti), La mia agenda (ognuno la propria), Controllo (solo Andrea). Installabile da sola (manifest proprio).
+- Dati: Supabase `spring-league`, schema `consulenze`, solo funzioni `con_*` (vedi `consulenze/supabase/schema.sql`). Accesso: stesso PIN di Check Pulizie.
+- Turni e assenze: da Orari Trainer, copia in `consulenze.orari` per aprire subito.
+- Google Calendar e mail: script Apps Script dell'account Effestudio, gira ogni minuto (codice non nel repo perché contiene la chiave).
+- Regole controllate dal server: 2 giorni di anticipo, sabato e last minute solo se aperti dal trainer, niente doppie prenotazioni, consulenza accettata bloccata, disponibilità valide 4 settimane.
