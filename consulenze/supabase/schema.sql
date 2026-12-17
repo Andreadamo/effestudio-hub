@@ -243,3 +243,27 @@ begin
 end $$;
 revoke all on function public.con_pin(text,text,text) from public;
 grant execute on function public.con_pin(text,text,text) to anon, authenticated;
+
+-- v3: "Solo su richiesta" per chi viene solo per classi e PT (niente fasce fisse né conferma ogni 4 settimane)
+alter table consulenze.persona add column if not exists rich boolean not null default false;
+create or replace function public.con_load(p_token text) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token);
+begin
+  return jsonb_build_object('me', me.person, 'admin', me.admin, 'oggi', consulenze.oggi(),
+    'persone', (select jsonb_agg(jsonb_build_object('p',person,'sedi',sedi,'jolly',jolly,'fa',fa,'rich',rich,'fino',fino,'assente',assente) order by jolly, person) from persona where not jolly or me.admin or person = me.person),
+    'voci', coalesce((select jsonb_agg(jsonb_build_object('id',v.id,'p',v.person,'k',v.kind,'dow',v.dow,'g',v.giorno,'a',v.a,'b',v.b,'s',v.sede,'dur',v.durante,'dal',v.dal,
+        'n',case when me.admin or v.person = me.person then v.nota end)) from voce v join persona q using(person)
+        where (v.giorno is null or v.giorno >= consulenze.oggi()) and (not q.jolly or me.admin or v.person = me.person)), '[]'),
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('id',id,'p',person,'prima',prima,'g',giorno,'a',a,'s',sede,'n',cliente,'tel',tel,'o',obiettivo,'da',da,'wa',wa,'wai',wa_inviato,'st',st) order by giorno, a)
+        from cons where st <> 'x' and giorno >= consulenze.oggi() - 1), '[]'),
+    'avvisi', case when me.admin then coalesce((select jsonb_agg(jsonb_build_object('t',testo,'q',to_char(ts at time zone 'Europe/Rome','DD/MM HH24:MI'))) from (select * from avviso order by ts desc limit 15) z), '[]') else '[]' end,
+    'orari', (select data from orari where id = 1));
+end $$;
+create or replace function public.con_rich(p_token text, p_person text, p_rich boolean) returns void language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token);
+begin
+  if not me.admin then raise exception 'Solo amministrazione'; end if;
+  update persona set rich = p_rich, assente = false, fino = null where person = p_person and not jolly;
+end $$;
+revoke all on function public.con_rich(text,text,boolean) from public;
+grant execute on function public.con_rich(text,text,boolean) to anon, authenticated;
