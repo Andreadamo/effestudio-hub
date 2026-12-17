@@ -231,3 +231,15 @@ end $$;
 revoke all on all functions in schema consulenze from public, anon, authenticated;
 do $$ declare f text; begin for f in select oid::regprocedure::text from pg_proc where pronamespace = 'public'::regnamespace and proname like 'con\_%' loop
   execute 'revoke all on function ' || f || ' from public'; execute 'grant execute on function ' || f || ' to anon, authenticated'; end loop; end $$;
+
+-- v2: nuovo PIN personale da Controllo (sessione di Andrea + PIN amministrazione pulizie; i telefoni già collegati restano collegati)
+create or replace function public.con_pin(p_token text, p_admin_pin text, p_person text) returns text language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token);
+begin
+  if not me.admin then raise exception 'Solo amministrazione'; end if;
+  if not pulizie.is_admin(p_admin_pin) then return null; end if;
+  if not exists (select 1 from persona where person = p_person) then raise exception 'Persona non trovata'; end if;
+  return pulizie.set_pin(p_person, null);
+end $$;
+revoke all on function public.con_pin(text,text,text) from public;
+grant execute on function public.con_pin(text,text,text) to anon, authenticated;

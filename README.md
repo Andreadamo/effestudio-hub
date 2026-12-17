@@ -36,3 +36,4 @@ Aggiungere un'app: una riga in `apps.js`.
 - Turni e assenze: da Orari Trainer, copia in `consulenze.orari` per aprire subito.
 - Google Calendar e mail: script Apps Script dell'account Effestudio, gira ogni minuto (codice non nel repo perché contiene la chiave).
 - Regole controllate dal server: 2 giorni di anticipo, sabato e last minute solo se aperti dal trainer, niente doppie prenotazioni, consulenza accettata bloccata, disponibilità valide 4 settimane.
+- `consulenze/guida.html`: istruzioni per lo staff con video (`consulenze/guida/video.mp4`, 61 s, senza audio). Nuovo PIN: Controllo, Trainer, Nuovo PIN (serve il PIN amministrazione pulizie).
