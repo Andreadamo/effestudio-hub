@@ -126,9 +126,10 @@ main{padding-block:16px calc(96px + env(safe-area-inset-bottom,0px))}}
 @media(max-width:600px){.q{grid-template-columns:1fr}.q p{grid-column:1}.ax0{display:none}}
 </style>
 <section id="v-ctl" hidden>
-<div class="row sp"><h2>Controllo</h2><span class="m">Questa schermata la vedi solo tu, dall'area amministrazione</span></div>
+<div class="row sp"><h2>Controllo</h2><span class="m" id="ca"></span></div>
+<div class="card" id="ds" style="border:2px solid var(--no);margin-bottom:14px" hidden></div>
 <div class="od" id="od"></div><div class="card" id="qu"></div>
-<div class="two"><div class="card" id="cl"></div><div class="card" id="st"></div></div>
+<div class="two"><div style="display:grid;gap:14px;align-content:start"><div class="card" id="cl"></div><div class="card" id="sto"></div></div><div class="card" id="st"></div></div>
 </section>
 </main>
 <style>

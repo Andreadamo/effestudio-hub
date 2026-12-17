@@ -267,3 +267,99 @@ begin
 end $$;
 revoke all on function public.con_rich(text,text,boolean) from public;
 grant execute on function public.con_rich(text,text,boolean) to anon, authenticated;
+
+-- v4: da sistemare, promemoria al trainer, controllo Calendar, storico
+alter table consulenze.cons add column if not exists ricordato timestamptz;
+alter table consulenze.avviso add column if not exists per text; -- null = Andrea, altrimenti il trainer
+create table if not exists consulenze.battito (id int primary key default 1 check (id = 1), at timestamptz not null);
+create table if not exists consulenze.storico (id bigserial primary key, ts timestamptz not null default now(), cons bigint not null, chi text not null, testo text not null);
+create index if not exists storico_cons on consulenze.storico(cons);
+alter table consulenze.battito enable row level security;
+alter table consulenze.storico enable row level security;
+revoke all on consulenze.battito, consulenze.storico from public, anon, authenticated;
+
+create or replace function consulenze.segna() returns trigger language plpgsql security definer set search_path = consulenze as $$
+declare t text; q text := to_char(new.giorno,'DD/MM') || ' alle ' || consulenze.ora(new.a) || ' con ' || new.person || ', ' || new.sede; chi text := coalesce(nullif(current_setting('con.chi', true),''), 'Automatico');
+begin
+  if tg_op = 'INSERT' then t := 'Presa: ' || q || ' (' || new.da || ')';
+  elsif new.st = 'x' and old.st <> 'x' then t := 'Annullata';
+  elsif old.st in ('no','mv') and new.st in ('wait','ok') then t := 'Riprenotata: ' || q;
+  elsif new.prima is not null and old.prima is null then t := 'Chiesta la sostituzione a ' || new.person;
+  elsif old.prima is not null and new.st = 'ok' then t := case when new.person = old.person then 'Sostituzione accettata: passa a ' || new.person else 'Sostituzione rifiutata: resta a ' || new.person end;
+  elsif new.st = 'ok' and old.st = 'wait' then t := 'Accettata';
+  elsif new.st = 'no' and old.st <> 'no' then t := 'Rifiutata';
+  elsif new.st = 'mv' and old.st <> 'mv' then t := 'Da spostare, cliente avvisato';
+  elsif new.wa_inviato and not old.wa_inviato then t := 'Promemoria WhatsApp al cliente';
+  elsif new.ricordato is distinct from old.ricordato then t := 'Promemoria mandato a ' || new.person;
+  elsif new.sollecito and not old.sollecito then t := 'Nessuna risposta: avvisato Andrea';
+  end if;
+  if t is not null then insert into storico(cons, chi, testo) values (new.id, chi, t); end if;
+  return null;
+end $$;
+drop trigger if exists segna on consulenze.cons;
+create trigger segna after insert or update on consulenze.cons for each row execute function consulenze.segna();
+
+create or replace function consulenze.io(p_token text) returns consulenze.persona language plpgsql stable security definer set search_path = consulenze as $$
+declare r consulenze.persona; p text := pulizie.who(p_token);
+begin
+  select * into r from consulenze.persona where person = p;
+  if r.person is null then raise exception 'Non sei abilitato alle consulenze: chiedi ad Andrea'; end if;
+  perform set_config('con.chi', r.person, true); -- chi sta agendo, per lo storico
+  return r;
+end $$;
+create or replace function public.con_load(p_token text) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token);
+begin
+  return jsonb_build_object('me', me.person, 'admin', me.admin, 'oggi', consulenze.oggi(),
+    'persone', (select jsonb_agg(jsonb_build_object('p',person,'sedi',sedi,'jolly',jolly,'fa',fa,'rich',rich,'fino',fino,'assente',assente) order by jolly, person) from persona where not jolly or me.admin or person = me.person),
+    'voci', coalesce((select jsonb_agg(jsonb_build_object('id',v.id,'p',v.person,'k',v.kind,'dow',v.dow,'g',v.giorno,'a',v.a,'b',v.b,'s',v.sede,'dur',v.durante,'dal',v.dal,
+        'n',case when me.admin or v.person = me.person then v.nota end)) from voce v join persona q using(person)
+        where (v.giorno is null or v.giorno >= consulenze.oggi()) and (not q.jolly or me.admin or v.person = me.person)), '[]'),
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('id',id,'p',person,'prima',prima,'g',giorno,'a',a,'s',sede,'n',cliente,'tel',tel,'o',obiettivo,'da',da,'wa',wa,'wai',wa_inviato,'st',st,'sol',sollecito) order by giorno, a)
+        from cons where st <> 'x' and giorno >= consulenze.oggi() - 1), '[]'),
+    'avvisi', case when me.admin then coalesce((select jsonb_agg(jsonb_build_object('t',testo,'q',to_char(ts at time zone 'Europe/Rome','DD/MM HH24:MI'))) from (select * from avviso where per is null order by ts desc limit 15) z), '[]') else '[]' end,
+    'storico', case when me.admin then coalesce((select jsonb_agg(jsonb_build_object('q',to_char(z.ts at time zone 'Europe/Rome','DD/MM HH24:MI'),'n',z.cliente,'t',z.testo,'chi',z.chi)) from (select s.ts, s.testo, s.chi, c.cliente from storico s join cons c on c.id = s.cons order by s.id desc limit 100) z), '[]') else '[]' end,
+    'cal', case when me.admin then (select jsonb_build_object('at', to_char(b.at at time zone 'Europe/Rome', case when (b.at at time zone 'Europe/Rome')::date = consulenze.oggi() then 'HH24:MI' else 'DD/MM HH24:MI' end),
+        'fermo', (now() at time zone 'Europe/Rome')::time between '07:15' and '22:00' and b.at < now() - interval '15 minutes',
+        'coda', (select count(*) from cons c where c.rev > c.synced and (now() at time zone 'Europe/Rome')::time between '07:15' and '22:00' and (select max(s.ts) from storico s where s.cons = c.id) < now() - interval '10 minutes')) from battito b) end,
+    'orari', (select data from orari where id = 1));
+end $$;
+create or replace function public.con_job(p_secret text) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+declare o date; h int; r jsonb; dest text;
+begin
+  perform consulenze.chk(p_secret); o := consulenze.oggi(); h := extract(hour from now() at time zone 'Europe/Rome');
+  perform set_config('con.chi', 'Automatico', true);
+  insert into battito values (1, now()) on conflict (id) do update set at = now();
+  -- al trainer dopo 3 ore, ad Andrea dopo 8 (per oggi e domani: 1 e 2 ore)
+  insert into avviso(testo, per) select 'Rispondi alla consulenza di ' || cliente || ' del ' || to_char(giorno,'DD/MM') || ' alle ' || consulenze.ora(a) || ': accetta o rifiuta', person from cons
+    where st = 'wait' and (ricordato is null or ricordato < attesa_dal) and giorno >= o and attesa_dal < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end;
+  update cons set ricordato = now() where st = 'wait' and (ricordato is null or ricordato < attesa_dal) and giorno >= o and attesa_dal < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end;
+  with z as (update cons set sollecito = true where st = 'wait' and not sollecito and giorno >= o and ricordato >= attesa_dal
+      and attesa_dal < now() - case when giorno <= o + 1 then interval '2 hours' else interval '8 hours' end
+      and ricordato < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end returning *)
+    insert into avviso(testo) select person || ' non risponde da ' || floor(extract(epoch from now() - attesa_dal) / 3600)::int || ' ore: consulenza di ' || cliente || ' del ' || to_char(giorno,'DD/MM') || ' alle ' || consulenze.ora(a) from z;
+  -- un destinatario per giro: lo script manda tutti gli avvisi all'indirizzo in "admin"
+  select avviso.per into dest from avviso where not inviato order by ts < now() - interval '30 minutes', id limit 1; -- se un indirizzo non va, non blocca gli altri
+  select jsonb_build_object(
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'rev',c.rev,'attiva',c.st in ('wait','ok'),'st',c.st,'person',c.person,'email',p.email,'giorno',c.giorno,'a',c.a,'sede',c.sede,'cliente',c.cliente,'tel',c.tel,'obiettivo',c.obiettivo,'da',c.da,'presa_da',c.creato_da))
+      from (select * from cons where rev > synced order by id limit 20) c join persona p using(person)), '[]'),
+    'avvisi', coalesce((select jsonb_agg(jsonb_build_object('id',id,'testo',testo)) from avviso where not inviato and per is not distinct from dest), '[]'),
+    'admin', (select email from persona where case when dest is null then admin else person = dest end limit 1),
+    'domani', case when h >= 19 then coalesce((select jsonb_agg(x) from (select c.person, p.email, o + 1 as giorno, jsonb_agg(consulenze.ora(c.a) || ' · ' || c.cliente || ' · ' || c.sede || ' · ' || c.tel order by c.a) righe
+      from cons c join persona p using(person) where c.giorno = o + 1 and c.st in ('wait','ok') and not exists (select 1 from inviati i where i.giorno = o + 1 and i.person = c.person) group by 1,2) x), '[]') else '[]' end) into r;
+  return r;
+end $$;
+create or replace function public.con_job_fatto(p_secret text, p_cons jsonb, p_avvisi jsonb, p_domani jsonb, p_risposte jsonb) returns void language plpgsql security definer set search_path = consulenze as $$
+declare x jsonb;
+begin
+  perform consulenze.chk(p_secret);
+  for x in select * from jsonb_array_elements(coalesce(p_cons,'[]')) loop update cons set synced = greatest(synced, (x->>'rev')::int) where id = (x->>'id')::bigint; end loop;
+  update avviso set inviato = true where id in (select value::bigint from jsonb_array_elements_text(coalesce(p_avvisi,'[]')));
+  for x in select * from jsonb_array_elements(coalesce(p_domani,'[]')) loop insert into inviati values ((x->>'giorno')::date, x->>'person') on conflict do nothing; end loop;
+  for x in select * from jsonb_array_elements(coalesce(p_risposte,'[]')) loop
+    if exists (select 1 from cons c join persona p using(person) where c.id = (x->>'id')::bigint and c.st = 'wait' and c.rev <= c.synced and lower(p.email) = lower(x->>'email')) then perform set_config('con.chi', (select person from cons where id = (x->>'id')::bigint) || ' (dalla mail)', true); perform consulenze.risposta((x->>'id')::bigint, (x->>'ok')::boolean); end if;
+  end loop;
+end $$;
+insert into consulenze.battito values (1, now()) on conflict do nothing;
+insert into consulenze.storico(ts, cons, chi, testo) select c.created_at, c.id, c.creato_da, 'Presa: ' || to_char(c.giorno,'DD/MM') || ' alle ' || consulenze.ora(c.a) || ' con ' || c.person || ', ' || c.sede || ' (' || c.da || ')' from consulenze.cons c where not exists (select 1 from consulenze.storico s where s.cons = c.id);
+revoke all on all functions in schema consulenze from public, anon, authenticated;
