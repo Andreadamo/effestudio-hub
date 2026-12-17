@@ -4,6 +4,7 @@ const C=window.CON,$=i=>document.getElementById(i),E=s=>String(s??'').replace(/[
 const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}};
 // stesso accesso PIN di Check Pulizie (pul-tok / pul-me)
 let tok=ls.get('pul-tok')||'';
+if(self!==top)document.documentElement.classList.add('in');// dentro l'HUB il titolo c'è già
 const S={v:'slot',d:null,pg:0,sd:null,q:'',qd:0,re:null,busy:false,t:null};
 const CO={Luca:'#1d4ed8',Leonardo:'#4b5563',Alessandro:'#0e7490',Simone:'#15803d',Davide:'#0d6e7a',Ismael:'#c2410c',Giovanni:'#7c3aed',Erika:'#be185d',Francesco:'#a16207',Giuseppe:'#6d28d9',Andrea:'#55504a'};
 const GG=['domenica','lunedì','martedì','mercoledì','giovedì','venerdì','sabato'],MM=['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];

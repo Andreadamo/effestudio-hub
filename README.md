@@ -32,6 +32,7 @@ Aggiungere un'app: una riga in `apps.js`.
 
 ## Consulenze (`consulenze/`)
 - App per prenotare le consulenze: Orari liberi (tutti), La mia agenda (ognuno la propria), Controllo (solo Andrea). Installabile da sola (manifest proprio).
+- Nell'HUB: sezione Staff (`apps.js`). I video .mp4 non passano dalla cache (`sw.js`).
 - Dati: Supabase `spring-league`, schema `consulenze`, solo funzioni `con_*` (vedi `consulenze/supabase/schema.sql`). Accesso: stesso PIN di Check Pulizie.
 - Turni e assenze: da Orari Trainer, copia in `consulenze.orari` per aprire subito.
 - Google Calendar e mail: script Apps Script dell'account Effestudio, gira ogni minuto (codice non nel repo perché contiene la chiave).

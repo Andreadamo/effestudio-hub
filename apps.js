@@ -2,6 +2,8 @@
 // area: "staff" (tutti) | "admin" (solo amministrazione)
 // mode: "inside" = si apre dentro l'HUB | "browser" = si apre nel browser (pagine Google che richiedono l'account)
 window.HUB_APPS = [
+  { id: "consulenze", area: "staff", mode: "inside", name: "Consulenze", sub: "Orari liberi e prenotazioni",
+    url: "consulenze/", icon: "calendar" },
   { id: "effeore", area: "staff", mode: "inside", name: "EffeOre", sub: "Ore, PT, schede, pulizie",
     url: "https://andreadamo.github.io/effeore/", icon: "clock" },
   { id: "merch-staff", area: "staff", mode: "inside", name: "Merch Staff", sub: "Scanner, prenotazioni, etichette",
