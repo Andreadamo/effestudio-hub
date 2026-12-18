@@ -520,3 +520,25 @@ begin
       from cons c join persona p using(person) where c.giorno = o + 1 and c.st in ('wait','ok') and not exists (select 1 from inviati i where i.giorno = o + 1 and i.person = c.person) group by 1,2) x), '[]') else '[]' end) into r;
   return r;
 end $$;
+
+-- v7: consulenza cancellata direttamente da Google Calendar = annullata anche nell'app (avvisati Andrea e il trainer); quelle passate non si toccano
+create or replace function public.con_job_fatto(p_secret text, p_cons jsonb, p_avvisi jsonb, p_domani jsonb, p_risposte jsonb) returns void language plpgsql security definer set search_path = consulenze as $$
+declare x jsonb; k consulenze.cons; m text;
+begin
+  perform consulenze.chk(p_secret);
+  perform pg_advisory_xact_lock(hashtext('consulenze'));
+  for x in select * from jsonb_array_elements(coalesce(p_cons,'[]')) loop update cons set synced = greatest(synced, (x->>'rev')::int) where id = (x->>'id')::bigint; end loop;
+  update avviso set inviato = true where id in (select value::bigint from jsonb_array_elements_text(coalesce(p_avvisi,'[]')));
+  for x in select * from jsonb_array_elements(coalesce(p_domani,'[]')) loop insert into inviati values ((x->>'giorno')::date, x->>'person') on conflict do nothing; end loop;
+  for x in select * from jsonb_array_elements(coalesce(p_risposte,'[]')) loop
+    if (x->>'annullata')::boolean then
+      perform set_config('con.chi', 'Google Calendar', true);
+      update cons set st = 'x', rev = rev + 1 where id = (x->>'id')::bigint and st in ('wait','ok') and rev <= synced and giorno >= consulenze.oggi() returning * into k;
+      if found then
+        m := 'Annullata da Google Calendar: consulenza di ' || k.cliente || ' del ' || to_char(k.giorno,'DD/MM') || ' alle ' || consulenze.ora(k.a) || ' con ' || k.person;
+        insert into avviso(testo) values (m);
+        insert into avviso(testo, per) select m, person from persona where person in (k.person, k.prima) and not admin;
+      end if;
+    elsif exists (select 1 from cons c join persona p using(person) where c.id = (x->>'id')::bigint and c.st = 'wait' and c.rev <= c.synced and lower(p.email) = lower(x->>'email')) then perform set_config('con.chi', (select person from cons where id = (x->>'id')::bigint) || ' (dalla mail)', true); perform consulenze.risposta((x->>'id')::bigint, (x->>'ok')::boolean); end if;
+  end loop;
+end $$;
