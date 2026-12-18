@@ -454,3 +454,69 @@ begin
     coalesce((c->>'wa')::boolean,true), diretta, me.person) returning id into nid;
   return nid;
 end $$;
+
+-- v7: nome, cognome e telefono obbligatori; titolo su Calendar: Consulenza NOME COGNOME NUMERO con TRAINER
+create or replace function public.con_prenota(p_token text, c jsonb) returns bigint language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token); t consulenze.persona; g date := (c->>'g')::date; ca numeric := (c->>'a')::numeric; o date := consulenze.oggi();
+  dw int; vecchia consulenze.cons; nid bigint := nullif(c->>'id','')::bigint; aperto boolean; diretta text;
+begin
+  perform pg_advisory_xact_lock(hashtext('consulenze'));
+  select * into t from persona where person = c->>'p';
+  if t.person is null or not t.fa or t.assente then raise exception 'Trainer non disponibile'; end if;
+  if t.jolly and me.person <> t.person then raise exception 'Trainer non disponibile'; end if;
+  -- nome, cognome e telefono obbligatori (chi passa una consulenza già presa tiene i dati che ha)
+  if not exists (select 1 from cons where id = nid and cliente = c->>'n' and tel = c->>'tel') then
+    if trim(coalesce(c->>'n','')) !~ '\S{2,}\s+\S{2,}' then raise exception 'Servono nome e cognome del cliente'; end if;
+    if length(regexp_replace(coalesce(c->>'tel',''),'\D','','g')) not between 9 and 15 then raise exception 'Numero di telefono non valido: controlla le cifre'; end if;
+  end if;
+  if c->>'da' not in ('Chiamata','Di persona','WhatsApp','Modulo sito') then raise exception 'Provenienza non valida'; end if;
+  dw := extract(isodow from g)::int - 1;
+  if g < o or g > o + 56 then raise exception 'Data non valida'; end if;
+  if g = o and ca <= extract(hour from now() at time zone 'Europe/Rome') + extract(minute from now() at time zone 'Europe/Rome') / 60 then raise exception 'Orario già passato'; end if;
+  aperto := exists (select 1 from voce where person = t.person and kind = 'lm' and giorno = g and a <= ca and b >= ca + 1 and sede = c->>'s');
+  if not aperto then
+    -- stesso giorno e ora passati a un collega: il cliente è già d'accordo, i 2 giorni non servono
+    if g < o + 2 and not exists (select 1 from cons where id = nid and st = 'no' and giorno = g and a = ca and sede = c->>'s') then raise exception 'Servono almeno 2 giorni: lo può aprire solo il trainer'; end if;
+    if dw > 4 then raise exception 'Il sabato si prenota solo se il trainer lo apre'; end if;
+    if not exists (select 1 from voce where person = t.person and kind = 'fascia' and (giorno = g or dow = dw) and a <= ca and b >= ca + 1 and sede = c->>'s') then raise exception 'Orario non più disponibile'; end if;
+  end if;
+  if exists (select 1 from voce where person = t.person and kind = 'imp' and (giorno = g or dow = dw) and a < ca + 1 and b > ca) then raise exception 'Orario non più disponibile'; end if;
+  if exists (select 1 from cons where person = t.person and giorno = g and st in ('wait','ok') and a < ca + 1 and a + 1 > ca and id is distinct from nid) then raise exception 'Orario appena preso: scegline un altro'; end if;
+  diretta := case when t.person = me.person then 'ok' else 'wait' end;
+  if nid is not null then
+    select * into vecchia from cons where id = nid;
+    if vecchia.id is null or vecchia.st not in ('no','mv') then raise exception 'Consulenza non da spostare'; end if;
+    if not me.admin and vecchia.person <> me.person then raise exception 'Può farlo solo Andrea o il trainer'; end if;
+    update cons set person = t.person, prima = null, giorno = g, a = ca, sede = c->>'s', cliente = left(trim(c->>'n'),80), tel = left(trim(c->>'tel'),30), obiettivo = left(nullif(trim(c->>'o'),''),200), da = c->>'da',
+      wa = coalesce((c->>'wa')::boolean,true), wa_inviato = false, st = diretta, attesa_dal = now(), sollecito = false, rev = rev + 1 where id = nid;
+    return nid;
+  end if;
+  insert into cons(person, giorno, a, sede, cliente, tel, obiettivo, da, wa, st, creato_da) values (t.person, g, ca, c->>'s', left(trim(c->>'n'),80), left(trim(c->>'tel'),30), left(nullif(trim(c->>'o'),''),200), c->>'da',
+    coalesce((c->>'wa')::boolean,true), diretta, me.person) returning id into nid;
+  return nid;
+end $$;
+create or replace function public.con_job(p_secret text) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+declare o date; h int; r jsonb; dest text;
+begin
+  perform consulenze.chk(p_secret); o := consulenze.oggi(); h := extract(hour from now() at time zone 'Europe/Rome');
+  perform set_config('con.chi', 'Automatico', true);
+  insert into battito values (1, now()) on conflict (id) do update set at = now();
+  -- al trainer dopo 3 ore, ad Andrea dopo 8 (per oggi e domani: 1 e 2 ore)
+  insert into avviso(testo, per) select 'Rispondi alla consulenza di ' || cliente || ' del ' || to_char(giorno,'DD/MM') || ' alle ' || consulenze.ora(a) || ': accetta o rifiuta', person from cons
+    where st = 'wait' and (ricordato is null or ricordato < attesa_dal) and giorno >= o and attesa_dal < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end;
+  update cons set ricordato = now() where st = 'wait' and (ricordato is null or ricordato < attesa_dal) and giorno >= o and attesa_dal < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end;
+  with z as (update cons set sollecito = true where st = 'wait' and not sollecito and giorno >= o and ricordato >= attesa_dal
+      and attesa_dal < now() - case when giorno <= o + 1 then interval '2 hours' else interval '8 hours' end
+      and ricordato < now() - case when giorno <= o + 1 then interval '1 hour' else interval '3 hours' end returning *)
+    insert into avviso(testo) select person || ' non risponde da ' || floor(extract(epoch from now() - attesa_dal) / 3600)::int || ' ore: consulenza di ' || cliente || ' del ' || to_char(giorno,'DD/MM') || ' alle ' || consulenze.ora(a) from z;
+  -- un destinatario per giro: lo script manda tutti gli avvisi all'indirizzo in "admin"
+  select avviso.per into dest from avviso where not inviato order by ts < now() - interval '30 minutes', id limit 1; -- se un indirizzo non va, non blocca gli altri
+  select jsonb_build_object(
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'rev',c.rev,'attiva',c.st in ('wait','ok'),'st',c.st,'person',c.person,'email',p.email,'giorno',c.giorno,'a',c.a,'sede',c.sede,'cliente',c.cliente || ' ' || regexp_replace(c.tel,'[^0-9+]','','g'),'tel',c.tel,'obiettivo',c.obiettivo,'da',c.da,'presa_da',c.creato_da))
+      from (select * from cons where rev > synced order by id limit 20) c join persona p using(person)), '[]'),
+    'avvisi', coalesce((select jsonb_agg(jsonb_build_object('id',id,'testo',testo)) from avviso where not inviato and per is not distinct from dest), '[]'),
+    'admin', (select email from persona where case when dest is null then admin else person = dest end limit 1),
+    'domani', case when h >= 19 then coalesce((select jsonb_agg(x) from (select c.person, p.email, o + 1 as giorno, jsonb_agg(consulenze.ora(c.a) || ' · ' || c.cliente || ' · ' || c.sede || ' · ' || c.tel order by c.a) righe
+      from cons c join persona p using(person) where c.giorno = o + 1 and c.st in ('wait','ok') and not exists (select 1 from inviati i where i.giorno = o + 1 and i.person = c.person) group by 1,2) x), '[]') else '[]' end) into r;
+  return r;
+end $$;
