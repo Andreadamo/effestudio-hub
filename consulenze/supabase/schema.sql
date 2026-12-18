@@ -402,3 +402,55 @@ begin
         'disp', b.disp is not null and (now() at time zone 'Europe/Rome')::time between '07:45' and '22:00' and (b.disp < now() - interval '30 minutes' or coalesce(b.esito,'ok') <> 'ok')) from battito b) end,
     'orari', (select data from orari where id = 1));
 end $$;
+
+-- v6: chi rifiuta non è più prenotabile in quell'ora (gli altri sì)
+create or replace function consulenze.blocca() returns trigger language plpgsql security definer set search_path = consulenze as $$
+declare p text;
+begin
+  if old.st in ('wait','ok') and new.st in ('no','mv') then p := coalesce(old.prima, old.person);
+  elsif old.prima is not null and new.prima is null and new.st = 'ok' then p := case when new.person = old.person then old.prima else old.person end;
+  end if;
+  if p is not null and old.giorno >= consulenze.oggi() and not exists (select 1 from voce where person = p and kind = 'imp' and (giorno = old.giorno or dow = extract(isodow from old.giorno)::int - 1) and a <= old.a and b >= old.a + 1) then
+    insert into voce(person, kind, giorno, a, b, nota) values (p, 'imp', old.giorno, old.a, least(old.a + 1, 23), 'Consulenza rifiutata');
+  end if;
+  return null;
+end $$;
+drop trigger if exists blocca on consulenze.cons;
+create trigger blocca after update on consulenze.cons for each row execute function consulenze.blocca();
+revoke all on function consulenze.blocca() from public, anon, authenticated;
+
+create or replace function public.con_prenota(p_token text, c jsonb) returns bigint language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token); t consulenze.persona; g date := (c->>'g')::date; ca numeric := (c->>'a')::numeric; o date := consulenze.oggi();
+  dw int; vecchia consulenze.cons; nid bigint := nullif(c->>'id','')::bigint; aperto boolean; diretta text;
+begin
+  perform pg_advisory_xact_lock(hashtext('consulenze'));
+  select * into t from persona where person = c->>'p';
+  if t.person is null or not t.fa or t.assente then raise exception 'Trainer non disponibile'; end if;
+  if t.jolly and me.person <> t.person then raise exception 'Trainer non disponibile'; end if;
+  if length(trim(coalesce(c->>'n',''))) < 2 or length(trim(coalesce(c->>'tel',''))) < 5 then raise exception 'Servono nome e telefono'; end if;
+  if c->>'da' not in ('Chiamata','Di persona','WhatsApp','Modulo sito') then raise exception 'Provenienza non valida'; end if;
+  dw := extract(isodow from g)::int - 1;
+  if g < o or g > o + 56 then raise exception 'Data non valida'; end if;
+  if g = o and ca <= extract(hour from now() at time zone 'Europe/Rome') + extract(minute from now() at time zone 'Europe/Rome') / 60 then raise exception 'Orario già passato'; end if;
+  aperto := exists (select 1 from voce where person = t.person and kind = 'lm' and giorno = g and a <= ca and b >= ca + 1 and sede = c->>'s');
+  if not aperto then
+    -- stesso giorno e ora passati a un collega: il cliente è già d'accordo, i 2 giorni non servono
+    if g < o + 2 and not exists (select 1 from cons where id = nid and st = 'no' and giorno = g and a = ca and sede = c->>'s') then raise exception 'Servono almeno 2 giorni: lo può aprire solo il trainer'; end if;
+    if dw > 4 then raise exception 'Il sabato si prenota solo se il trainer lo apre'; end if;
+    if not exists (select 1 from voce where person = t.person and kind = 'fascia' and (giorno = g or dow = dw) and a <= ca and b >= ca + 1 and sede = c->>'s') then raise exception 'Orario non più disponibile'; end if;
+  end if;
+  if exists (select 1 from voce where person = t.person and kind = 'imp' and (giorno = g or dow = dw) and a < ca + 1 and b > ca) then raise exception 'Orario non più disponibile'; end if;
+  if exists (select 1 from cons where person = t.person and giorno = g and st in ('wait','ok') and a < ca + 1 and a + 1 > ca and id is distinct from nid) then raise exception 'Orario appena preso: scegline un altro'; end if;
+  diretta := case when t.person = me.person then 'ok' else 'wait' end;
+  if nid is not null then
+    select * into vecchia from cons where id = nid;
+    if vecchia.id is null or vecchia.st not in ('no','mv') then raise exception 'Consulenza non da spostare'; end if;
+    if not me.admin and vecchia.person <> me.person then raise exception 'Può farlo solo Andrea o il trainer'; end if;
+    update cons set person = t.person, prima = null, giorno = g, a = ca, sede = c->>'s', cliente = left(trim(c->>'n'),80), tel = left(trim(c->>'tel'),30), obiettivo = left(nullif(trim(c->>'o'),''),200), da = c->>'da',
+      wa = coalesce((c->>'wa')::boolean,true), wa_inviato = false, st = diretta, attesa_dal = now(), sollecito = false, rev = rev + 1 where id = nid;
+    return nid;
+  end if;
+  insert into cons(person, giorno, a, sede, cliente, tel, obiettivo, da, wa, st, creato_da) values (t.person, g, ca, c->>'s', left(trim(c->>'n'),80), left(trim(c->>'tel'),30), left(nullif(trim(c->>'o'),''),200), c->>'da',
+    coalesce((c->>'wa')::boolean,true), diretta, me.person) returning id into nid;
+  return nid;
+end $$;
