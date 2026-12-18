@@ -363,3 +363,42 @@ end $$;
 insert into consulenze.battito values (1, now()) on conflict do nothing;
 insert into consulenze.storico(ts, cons, chi, testo) select c.created_at, c.id, c.creato_da, 'Presa: ' || to_char(c.giorno,'DD/MM') || ' alle ' || consulenze.ora(c.a) || ' con ' || c.person || ', ' || c.sede || ' (' || c.da || ')' from consulenze.cons c where not exists (select 1 from consulenze.storico s where s.cons = c.id);
 revoke all on all functions in schema consulenze from public, anon, authenticated;
+
+-- v5: disponibilità e impegni su Google Calendar (niente note personali, niente jolly, niente nomi dei clienti)
+alter table consulenze.battito add column if not exists disp timestamptz, add column if not exists esito text; -- ultimo aggiornamento delle disponibilità su Calendar
+create or replace function public.con_cal(p_secret text, p_esito text default null) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+begin
+  perform consulenze.chk(p_secret);
+  insert into battito(id, at, disp, esito) values (1, now(), now(), left(p_esito,300)) on conflict (id) do update set disp = now(), esito = left(p_esito,300);
+  return jsonb_build_object('oggi', consulenze.oggi(),
+    'persone', coalesce((select jsonb_agg(jsonb_build_object('p',person,'fa',fa,'rich',rich,'fino',fino,'assente',assente) order by person) from persona where not jolly), '[]'),
+    'voci', coalesce((select jsonb_agg(jsonb_build_object('p',v.person,'k',v.kind,'dow',v.dow,'g',v.giorno,'a',v.a,'b',v.b,'s',v.sede,'dur',v.durante) order by v.id) from voce v join persona q using(person) where not q.jolly and (v.giorno is null or v.giorno >= consulenze.oggi())), '[]'),
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('p',c.person,'g',c.giorno,'a',c.a,'s',c.sede) order by c.id) from cons c join persona q using(person) where not q.jolly and c.st in ('wait','ok') and c.giorno >= consulenze.oggi()), '[]'),
+    'orari', (select data from orari where id = 1));
+end $$;
+create or replace function public.con_cal_orari(p_secret text, p_data jsonb) returns void language plpgsql security definer set search_path = consulenze as $$
+begin
+  perform consulenze.chk(p_secret);
+  if length(p_data::text) > 200000 or jsonb_typeof(p_data->'slots') is distinct from 'array' or jsonb_array_length(p_data->'slots') = 0 or jsonb_typeof(p_data->'trainers') is distinct from 'array' or jsonb_typeof(p_data->'absences') is distinct from 'array' then raise exception 'Dati non validi'; end if;
+  insert into orari(id, data) values (1, p_data) on conflict (id) do update set data = excluded.data, at = now() where orari.data is distinct from excluded.data;
+end $$;
+revoke all on function public.con_cal(text,text), public.con_cal_orari(text,jsonb) from public;
+grant execute on function public.con_cal(text,text), public.con_cal_orari(text,jsonb) to anon, authenticated;
+create or replace function public.con_load(p_token text) returns jsonb language plpgsql security definer set search_path = consulenze as $$
+declare me consulenze.persona := consulenze.io(p_token);
+begin
+  return jsonb_build_object('me', me.person, 'admin', me.admin, 'oggi', consulenze.oggi(),
+    'persone', (select jsonb_agg(jsonb_build_object('p',person,'sedi',sedi,'jolly',jolly,'fa',fa,'rich',rich,'fino',fino,'assente',assente) order by jolly, person) from persona where not jolly or me.admin or person = me.person),
+    'voci', coalesce((select jsonb_agg(jsonb_build_object('id',v.id,'p',v.person,'k',v.kind,'dow',v.dow,'g',v.giorno,'a',v.a,'b',v.b,'s',v.sede,'dur',v.durante,'dal',v.dal,
+        'n',case when me.admin or v.person = me.person then v.nota end)) from voce v join persona q using(person)
+        where (v.giorno is null or v.giorno >= consulenze.oggi()) and (not q.jolly or me.admin or v.person = me.person)), '[]'),
+    'cons', coalesce((select jsonb_agg(jsonb_build_object('id',id,'p',person,'prima',prima,'g',giorno,'a',a,'s',sede,'n',cliente,'tel',tel,'o',obiettivo,'da',da,'wa',wa,'wai',wa_inviato,'st',st,'sol',sollecito) order by giorno, a)
+        from cons where st <> 'x' and giorno >= consulenze.oggi() - 1), '[]'),
+    'avvisi', case when me.admin then coalesce((select jsonb_agg(jsonb_build_object('t',testo,'q',to_char(ts at time zone 'Europe/Rome','DD/MM HH24:MI'))) from (select * from avviso where per is null order by ts desc limit 15) z), '[]') else '[]' end,
+    'storico', case when me.admin then coalesce((select jsonb_agg(jsonb_build_object('q',to_char(z.ts at time zone 'Europe/Rome','DD/MM HH24:MI'),'n',z.cliente,'t',z.testo,'chi',z.chi)) from (select s.ts, s.testo, s.chi, c.cliente from storico s join cons c on c.id = s.cons order by s.id desc limit 100) z), '[]') else '[]' end,
+    'cal', case when me.admin then (select jsonb_build_object('at', to_char(b.at at time zone 'Europe/Rome', case when (b.at at time zone 'Europe/Rome')::date = consulenze.oggi() then 'HH24:MI' else 'DD/MM HH24:MI' end),
+        'fermo', (now() at time zone 'Europe/Rome')::time between '07:15' and '22:00' and b.at < now() - interval '15 minutes',
+        'coda', (select count(*) from cons c where c.rev > c.synced and (now() at time zone 'Europe/Rome')::time between '07:15' and '22:00' and (select max(s.ts) from storico s where s.cons = c.id) < now() - interval '10 minutes'),
+        'disp', b.disp is not null and (now() at time zone 'Europe/Rome')::time between '07:45' and '22:00' and (b.disp < now() - interval '30 minutes' or coalesce(b.esito,'ok') <> 'ok')) from battito b) end,
+    'orari', (select data from orari where id = 1));
+end $$;
